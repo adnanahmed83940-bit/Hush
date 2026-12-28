@@ -34,8 +34,8 @@ jobs:
                   applicationId 'com.me.hush'
                   minSdk 26
                   targetSdk 34
-                  versionCode 2
-                  versionName '2.0'
+                  versionCode 3
+                  versionName '3.0'
               }
           }
           END
@@ -404,13 +404,20 @@ jobs:
                   apps.removeAllViews();
                   edit.setText(editing ? "Done" : "Edit");
                   Set<String> chosen = new HashSet<>(prefs.getStringSet("apps", new HashSet<>()));
-                  for (String[] app : installed()) {
-                      if (!chosen.contains(app[1])) continue;
+                  // Your own order first; newly added apps go to the bottom
+                  List<String> order = Arrays.asList(prefs.getString("order", "").split("\n"));
+                  List<String[]> mine = installed();
+                  mine.removeIf(app -> !chosen.contains(app[1]));
+                  mine.sort(Comparator.comparingInt((String[] app) ->
+                      order.contains(app[1]) ? order.indexOf(app[1]) : Integer.MAX_VALUE));
+                  for (String[] app : mine) {
                       LinearLayout row = new LinearLayout(this);
                       row.setGravity(Gravity.CENTER_VERTICAL);
                       TextView label = appLabel(app);
                       row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
                       if (editing) {
+                          addArrow(row, "\u2191", mine, app, -1);
+                          addArrow(row, "\u2193", mine, app, 1);
                           TextView remove = pill("Remove");
                           remove.setOnClickListener(v -> {
                               chosen.remove(app[1]);
@@ -428,6 +435,22 @@ jobs:
                       addAction("Add apps", this::choose);
                       addAction("Change home app", () -> startActivity(new Intent(Settings.ACTION_HOME_SETTINGS)));
                   }
+              }
+
+              private void addArrow(LinearLayout row, String arrow, List<String[]> mine, String[] app, int by) {
+                  TextView button = pill(arrow);
+                  button.setOnClickListener(v -> {
+                      int from = mine.indexOf(app), to = from + by;
+                      if (to < 0 || to >= mine.size()) return;
+                      Collections.swap(mine, from, to);
+                      StringBuilder saved = new StringBuilder();
+                      for (String[] a : mine) saved.append(a[1]).append('\n');
+                      prefs.edit().putString("order", saved.toString()).apply();
+                      drawApps();
+                  });
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(40), dp(36));
+                  p.rightMargin = dp(8);
+                  row.addView(button, p);
               }
 
               private void addAction(String label, Runnable action) {
