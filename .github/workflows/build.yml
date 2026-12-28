@@ -17,7 +17,7 @@ jobs:
 
       - name: Write app source
         run: |
-          mkdir -p app/src/main/java/com/me/hush app/src/main/res/drawable
+          mkdir -p app/src/main/java/com/me/hush app/src/main/res/drawable app/src/main/res/xml
 
           cat > settings.gradle <<'END'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
@@ -34,8 +34,8 @@ jobs:
                   applicationId 'com.me.hush'
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '2.0'
               }
           }
           END
@@ -75,6 +75,13 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
+              <service android:name=".ClearService" android:exported="true" android:label="Hush clear button"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter>
+                  <action android:name="android.accessibilityservice.AccessibilityService"/>
+                </intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/service"/>
+              </service>
             </application>
           </manifest>
           END
@@ -108,7 +115,9 @@ jobs:
               private TextView big, small, dots, homeHint;
               private int page = 0;
               private float downX;
-              private AlertDialog picker;
+              private android.app.Dialog picker;
+              private TextView clear, edit;
+              private boolean editing = false;
 
               private final BroadcastReceiver clock = new BroadcastReceiver() {
                   @Override public void onReceive(Context c, Intent i) { show(); }
@@ -121,20 +130,23 @@ jobs:
                   getWindow().setNavigationBarColor(Color.TRANSPARENT);
 
                   LinearLayout root = column();
-                  root.setBackgroundColor(0x33000000); // light shade so text stays readable
-                  root.setPadding(dp(24), dp(40), dp(24), dp(16));
+                      root.setPadding(dp(24), dp(40), dp(24), dp(16));
 
                   // The one swipeable widget
                   LinearLayout card = column();
                   card.setGravity(Gravity.CENTER);
-                  card.setBackground(round(0x55000000, 28));
-                  big = text(48, Color.WHITE);
+                      big = text(48, Color.WHITE);
                   big.setTypeface(android.graphics.Typeface.create("sans-serif-light", 0));
                   small = text(15, 0xDDFFFFFF);
                   dots = text(12, 0xAAFFFFFF);
                   dots.setPadding(0, dp(10), 0, 0);
                   card.addView(big);
                   card.addView(small);
+              clear = pill("CLEAR");
+              clear.setOnClickListener(v -> clearRam());
+              LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(132), dp(42));
+              cp.topMargin = dp(10);
+              card.addView(clear, cp);
                   card.addView(dots);
                   card.setOnTouchListener((v, e) -> {
                       if (e.getAction() == MotionEvent.ACTION_DOWN) downX = e.getX();
@@ -147,7 +159,7 @@ jobs:
                       }
                       return true;
                   });
-                  root.addView(card, new LinearLayout.LayoutParams(-1, dp(170)));
+                  root.addView(card, new LinearLayout.LayoutParams(-1, dp(200)));
 
                   ScrollView scroll = new ScrollView(this);
                   scroll.setVerticalScrollBarEnabled(false);
@@ -162,12 +174,14 @@ jobs:
                   homeHint.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_HOME_SETTINGS)));
                   root.addView(homeHint);
 
-                  TextView edit = text(13, 0x99FFFFFF);
-                  edit.setText("Edit apps");
-                  edit.setPadding(0, dp(8), 0, dp(8));
-                  edit.setOnClickListener(v -> choose());
-                  root.addView(edit);
-                  setContentView(root);
+                  edit = text(14, 0xCCFFFFFF);
+              edit.setPadding(0, dp(12), 0, dp(8));
+              edit.setOnClickListener(v -> {
+                  editing = !editing;
+                  drawApps();
+              });
+              root.addView(edit);
+              setContentView(root);
 
                   if (Build.VERSION.SDK_INT >= 29 && !stepsAllowed())
                       requestPermissions(new String[] {STEP_PERMISSION}, 1);
@@ -199,6 +213,8 @@ jobs:
               @Override protected void onNewIntent(Intent i) {
                   super.onNewIntent(i);
                   page = 0;
+                  editing = false;
+                  if (picker != null) picker.dismiss();
               }
 
               // A home screen has nowhere to go back to
@@ -255,8 +271,9 @@ jobs:
                       ActivityManager.MemoryInfo m = memory();
                       big.setText(String.format("%.1f GB", m.availMem / 1073741824.0));
                       small.setText(String.format("RAM free of %.1f GB", m.totalMem / 1073741824.0)
-                          + (Build.VERSION.SDK_INT < 34 ? "  ·  tap to clear" : ""));
+                          );
                   }
+                  clear.setVisibility(page == 2 ? android.view.View.VISIBLE : android.view.View.GONE);
                   dots.setText(page == 0 ? "●  ○  ○" : page == 1 ? "○  ●  ○" : "○  ○  ●");
               }
 
@@ -272,14 +289,21 @@ jobs:
                           requestPermissions(new String[] {STEP_PERMISSION}, 1);
                       else startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                           Uri.parse("package:" + getPackageName())));
-                  } else if (page == 2 && Build.VERSION.SDK_INT < 34) {
-                      // Android 14 and newer no longer lets one app close others
-                      ActivityManager am = getSystemService(ActivityManager.class);
-                      for (String[] app : installed())
-                          if (!app[1].equals(getPackageName())) am.killBackgroundProcesses(app[1]);
-                      Toast.makeText(this, "Cleared", Toast.LENGTH_SHORT).show();
-                      big.postDelayed(this::show, 800);
                   }
+              }
+
+              private void clearRam() {
+                  ActivityManager am = getSystemService(ActivityManager.class);
+                  for (String[] app : installed()) am.killBackgroundProcesses(app[1]);
+                  if (ClearService.running != null) ClearService.running.clearRecents();
+                  else new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                      .setTitle("Turn on the CLEAR button")
+                      .setMessage("Open Installed apps and switch on Hush clear button. It is only used to press Close all for you."
+                          + "\n\nIf the switch is greyed out: phone Settings, Apps, Hush, top right menu, Allow restricted settings.")
+                      .setNegativeButton("Later", null)
+                      .setPositiveButton("Open settings", (d, w) ->
+                          startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                      .show();
               }
 
               // Every launchable app as {name, package}, sorted by name
@@ -297,50 +321,128 @@ jobs:
                   return list;
               }
 
+              // Full screen list: scroll or type, tap to tick
               private void choose() {
                   if (picker != null && picker.isShowing()) return;
-                  List<String[]> all = installed();
+                  List<String[]> all = installed(), shown = new ArrayList<>(all);
                   Set<String> chosen = new HashSet<>(prefs.getStringSet("apps", new HashSet<>()));
-                  String[] names = new String[all.size()];
-                  boolean[] ticked = new boolean[all.size()];
-                  for (int i = 0; i < names.length; i++) {
-                      names[i] = all.get(i)[0];
-                      ticked[i] = chosen.contains(all.get(i)[1]);
-                  }
-                  picker = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                      .setTitle("Choose your apps")
-                      .setMultiChoiceItems(names, ticked, (d, i, on) -> {
-                          if (on) chosen.add(all.get(i)[1]);
-                          else chosen.remove(all.get(i)[1]);
-                      })
-                      .setNegativeButton("Cancel", null)
-                      .setPositiveButton("Done", (d, w) -> {
-                          prefs.edit().putStringSet("apps", chosen).apply();
-                          drawApps();
-                      }).show();
+
+                  LinearLayout box = column();
+                  box.setBackgroundColor(0xFF14161F);
+                  box.setPadding(dp(16), dp(36), dp(16), dp(16));
+                  EditText search = new EditText(this);
+                  search.setHint("Search apps");
+                  search.setSingleLine();
+                  search.setTextColor(Color.WHITE);
+                  search.setHintTextColor(0x88FFFFFF);
+                  box.addView(search, new LinearLayout.LayoutParams(-1, -2));
+
+                  BaseAdapter adapter = new BaseAdapter() {
+                      @Override public int getCount() { return shown.size(); }
+                      @Override public Object getItem(int i) { return shown.get(i); }
+                      @Override public long getItemId(int i) { return i; }
+                      @Override public android.view.View getView(int i, android.view.View old, android.view.ViewGroup parent) {
+                          String[] app = shown.get(i);
+                          LinearLayout row = new LinearLayout(MainActivity.this);
+                          row.setGravity(Gravity.CENTER_VERTICAL);
+                          row.addView(appLabel(app), new LinearLayout.LayoutParams(0, -2, 1));
+                          TextView tick = text(22, 0xFF7BE0A0);
+                          tick.setText(chosen.contains(app[1]) ? "\u2713" : "");
+                          row.addView(tick, new LinearLayout.LayoutParams(dp(40), -2));
+                          return row;
+                      }
+                  };
+                  ListView list = new ListView(this);
+                  list.setDivider(null);
+                  list.setAdapter(adapter);
+                  list.setOnItemClickListener((p, v, i, id) -> {
+                      String name = shown.get(i)[1];
+                      if (!chosen.remove(name)) chosen.add(name);
+                      adapter.notifyDataSetChanged();
+                  });
+                  box.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+                  search.addTextChangedListener(new android.text.TextWatcher() {
+                      @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                      @Override public void afterTextChanged(android.text.Editable s) {}
+                      @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
+                          String typed = s.toString().trim().toLowerCase();
+                          shown.clear();
+                          for (String[] app : all)
+                              if (app[0].toLowerCase().contains(typed)) shown.add(app);
+                          adapter.notifyDataSetChanged();
+                      }
+                  });
+
+                  TextView done = pill("Done");
+                  done.setOnClickListener(v -> {
+                      prefs.edit().putStringSet("apps", chosen).apply();
+                      picker.dismiss();
+                      drawApps();
+                  });
+                  box.addView(done, new LinearLayout.LayoutParams(-1, dp(50)));
+
+                  picker = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+                  picker.setContentView(box);
+                  picker.show();
+              }
+
+              private TextView appLabel(String[] app) {
+                  TextView row = text(19, Color.WHITE);
+                  row.setText(app[0]);
+                  row.setGravity(Gravity.CENTER_VERTICAL);
+                  try {
+                      Drawable icon = getPackageManager().getApplicationIcon(app[1]);
+                      icon.setBounds(0, 0, dp(40), dp(40));
+                      row.setCompoundDrawables(icon, null, null, null);
+                      row.setCompoundDrawablePadding(dp(18));
+                  } catch (PackageManager.NameNotFoundException ignored) {}
+                  row.setPadding(dp(8), dp(12), dp(8), dp(12));
+                  return row;
               }
 
               private void drawApps() {
                   apps.removeAllViews();
-                  Set<String> chosen = prefs.getStringSet("apps", new HashSet<>());
+                  edit.setText(editing ? "Done" : "Edit");
+                  Set<String> chosen = new HashSet<>(prefs.getStringSet("apps", new HashSet<>()));
                   for (String[] app : installed()) {
                       if (!chosen.contains(app[1])) continue;
-                      TextView row = text(19, Color.WHITE);
-                      row.setText(app[0]);
+                      LinearLayout row = new LinearLayout(this);
                       row.setGravity(Gravity.CENTER_VERTICAL);
-                      try {
-                          Drawable icon = getPackageManager().getApplicationIcon(app[1]);
-                          icon.setBounds(0, 0, dp(40), dp(40));
-                          row.setCompoundDrawables(icon, null, null, null);
-                          row.setCompoundDrawablePadding(dp(18));
-                      } catch (PackageManager.NameNotFoundException ignored) {}
-                      row.setPadding(dp(8), dp(12), dp(8), dp(12));
-                      row.setOnClickListener(v -> {
+                      TextView label = appLabel(app);
+                      row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+                      if (editing) {
+                          TextView remove = pill("Remove");
+                          remove.setOnClickListener(v -> {
+                              chosen.remove(app[1]);
+                              prefs.edit().putStringSet("apps", chosen).apply();
+                              drawApps();
+                          });
+                          row.addView(remove, new LinearLayout.LayoutParams(dp(96), dp(36)));
+                      } else label.setOnClickListener(v -> {
                           Intent open = getPackageManager().getLaunchIntentForPackage(app[1]);
                           if (open != null) startActivity(open);
                       });
                       apps.addView(row);
                   }
+                  if (editing || chosen.isEmpty()) {
+                      addAction("Add apps", this::choose);
+                      addAction("Change home app", () -> startActivity(new Intent(Settings.ACTION_HOME_SETTINGS)));
+                  }
+              }
+
+              private void addAction(String label, Runnable action) {
+                  TextView button = pill(label);
+                  button.setOnClickListener(v -> action.run());
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(46));
+                  p.topMargin = dp(12);
+                  apps.addView(button, p);
+              }
+
+              private TextView pill(String label) {
+                  TextView t = text(15, Color.WHITE);
+                  t.setText(label);
+                  t.setBackground(round(0x40FFFFFF, 24));
+                  return t;
               }
 
               private LinearLayout column() {
@@ -367,6 +469,77 @@ jobs:
 
               private int dp(int v) {
                   return (int) (v * getResources().getDisplayMetrics().density);
+              }
+          }
+          END
+
+          cat > app/src/main/res/xml/service.xml <<'END'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"/>
+          END
+
+          cat > app/src/main/java/com/me/hush/ClearService.java <<'END'
+          package com.me.hush;
+          import android.accessibilityservice.AccessibilityService;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import android.view.accessibility.AccessibilityWindowInfo;
+          import android.widget.Toast;
+
+          // Opens recent apps and presses Close all. Does nothing at any other time.
+          public class ClearService extends AccessibilityService {
+              static ClearService running;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+
+              @Override protected void onServiceConnected() { running = this; }
+              @Override public boolean onUnbind(android.content.Intent i) { running = null; return false; }
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+              @Override public void onInterrupt() {}
+
+              void clearRecents() {
+                  handler.removeCallbacksAndMessages(null);
+                  performGlobalAction(GLOBAL_ACTION_RECENTS);
+                  look(0);
+              }
+
+              private void look(int tries) {
+                  handler.postDelayed(() -> {
+                      for (AccessibilityWindowInfo w : getWindows()) {
+                          AccessibilityNodeInfo root = w.getRoot();
+                          if (root == null || getPackageName().contentEquals(String.valueOf(root.getPackageName()))) continue;
+                          if (press(root)) {
+                              Toast.makeText(this, "Cleared", Toast.LENGTH_SHORT).show();
+                              return;
+                          }
+                          // Some phones keep Close all at one end of the list
+                          scroll(root, tries < 6 ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                              : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                      }
+                      if (tries < 12) look(tries + 1);
+                      else performGlobalAction(GLOBAL_ACTION_HOME);
+                  }, 400);
+              }
+
+              private boolean press(AccessibilityNodeInfo root) {
+                  for (String words : new String[] {"close all", "clear all"})
+                      for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText(words)) {
+                          CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();
+                          if (t == null || !t.toString().trim().equalsIgnoreCase(words) || !n.isVisibleToUser()) continue;
+                          for (AccessibilityNodeInfo p = n; p != null; p = p.getParent())
+                              if (p.isClickable() && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                      }
+                  return false;
+              }
+
+              private void scroll(AccessibilityNodeInfo n, int direction) {
+                  if (n == null) return;
+                  if (n.isScrollable()) n.performAction(direction);
+                  for (int i = 0; i < n.getChildCount(); i++) scroll(n.getChild(i), direction);
               }
           }
           END
