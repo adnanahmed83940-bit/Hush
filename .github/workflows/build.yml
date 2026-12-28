@@ -34,8 +34,8 @@ jobs:
                   applicationId 'com.me.hush'
                   minSdk 26
                   targetSdk 34
-                  versionCode 7
-                  versionName '7.0'
+                  versionCode 8
+                  versionName '8.0'
               }
           }
           END
@@ -138,7 +138,7 @@ jobs:
 
                   // Top area: swipe between the clock and your Android widgets
                   widgets = AppWidgetManager.getInstance(this);
-                  host = new AppWidgetHost(getApplicationContext(), 1);
+                  host = new AppWidgetHost(this, 1);
                   card = new FrameLayout(this) {
                       @Override public boolean onInterceptTouchEvent(MotionEvent e) {
                           if (e.getAction() == MotionEvent.ACTION_DOWN) {
@@ -279,7 +279,7 @@ jobs:
                               card.addView(gone, new FrameLayout.LayoutParams(-1, -1));
                           } else {
                               height = Math.max(height, Math.min(info.minHeight, dp(320)));
-                              AppWidgetHostView view = host.createView(getApplicationContext(), id, info);
+                              AppWidgetHostView view = host.createView(this, id, info);
                               float d = getResources().getDisplayMetrics().density;
                               int w = (int) ((getResources().getDisplayMetrics().widthPixels - dp(48)) / d);
                               int h = (int) (height / d);
@@ -357,7 +357,12 @@ jobs:
               private void configure() {
                   int id = prefs.getInt("pending", -1);
                   AppWidgetProviderInfo info = widgets.getAppWidgetInfo(id);
-                  if (info != null && info.configure != null) {
+                  if (info == null) {
+                      finishAdding(false);
+                      Toast.makeText(this, "Android did not allow that widget", Toast.LENGTH_LONG).show();
+                      return;
+                  }
+                  if (info.configure != null) {
                       try {
                           host.startAppWidgetConfigureActivityForResult(this, id, 0, CONFIGURE, null);
                           return;
