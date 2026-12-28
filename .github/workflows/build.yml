@@ -1,0 +1,380 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Write app source
+        run: |
+          mkdir -p app/src/main/java/com/me/hush app/src/main/res/drawable
+
+          cat > settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          END
+
+          cat > app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.me.hush'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.me.hush'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          END
+
+          cat > app/src/main/res/drawable/icon.xml <<'END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#14161F" android:pathData="M0,0h108v108h-108z"/>
+            <path android:fillColor="#F4EBDD" android:pathData="M32,60 A22,22 0 0 1 76,60 Z"/>
+            <path android:strokeColor="#F4EBDD" android:strokeWidth="4" android:strokeLineCap="round"
+                android:pathData="M28,69 L80,69 M39,78 L69,78"/>
+          </vector>
+          END
+
+          cat > app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION"/>
+            <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES"/>
+            <queries>
+              <intent>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+              </intent>
+            </queries>
+            <application android:label="Hush" android:icon="@drawable/icon">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:launchMode="singleTask" android:stateNotNeeded="true"
+                  android:theme="@android:style/Theme.DeviceDefault.Wallpaper.NoTitleBar">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.HOME"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                </intent-filter>
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          END
+
+          cat > app/src/main/java/com/me/hush/MainActivity.java <<'END'
+          package com.me.hush;
+          import android.app.Activity;
+          import android.app.ActivityManager;
+          import android.app.AlertDialog;
+          import android.content.*;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Color;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.hardware.*;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.widget.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+
+          public class MainActivity extends Activity implements SensorEventListener {
+              private static final String STEP_PERMISSION = "android.permission.ACTIVITY_RECOGNITION";
+              private SharedPreferences prefs;
+              private LinearLayout apps;
+              private TextView big, small, dots, homeHint;
+              private int page = 0;
+              private float downX;
+              private AlertDialog picker;
+
+              private final BroadcastReceiver clock = new BroadcastReceiver() {
+                  @Override public void onReceive(Context c, Intent i) { show(); }
+              };
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  prefs = getSharedPreferences("hush", MODE_PRIVATE);
+                  getWindow().setStatusBarColor(Color.TRANSPARENT);
+                  getWindow().setNavigationBarColor(Color.TRANSPARENT);
+
+                  LinearLayout root = column();
+                  root.setBackgroundColor(0x33000000); // light shade so text stays readable
+                  root.setPadding(dp(24), dp(40), dp(24), dp(16));
+
+                  // The one swipeable widget
+                  LinearLayout card = column();
+                  card.setGravity(Gravity.CENTER);
+                  card.setBackground(round(0x55000000, 28));
+                  big = text(48, Color.WHITE);
+                  big.setTypeface(android.graphics.Typeface.create("sans-serif-light", 0));
+                  small = text(15, 0xDDFFFFFF);
+                  dots = text(12, 0xAAFFFFFF);
+                  dots.setPadding(0, dp(10), 0, 0);
+                  card.addView(big);
+                  card.addView(small);
+                  card.addView(dots);
+                  card.setOnTouchListener((v, e) -> {
+                      if (e.getAction() == MotionEvent.ACTION_DOWN) downX = e.getX();
+                      if (e.getAction() == MotionEvent.ACTION_UP) {
+                          float moved = e.getX() - downX;
+                          if (Math.abs(moved) > dp(40)) {
+                              page = (page + (moved < 0 ? 1 : 2)) % 3;
+                              show();
+                          } else tapCard();
+                      }
+                      return true;
+                  });
+                  root.addView(card, new LinearLayout.LayoutParams(-1, dp(170)));
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setVerticalScrollBarEnabled(false);
+                  apps = column();
+                  apps.setPadding(0, dp(24), 0, dp(12));
+                  scroll.addView(apps);
+                  root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  homeHint = text(14, Color.WHITE);
+                  homeHint.setText("Set Hush as home screen");
+                  homeHint.setPadding(0, dp(8), 0, dp(8));
+                  homeHint.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_HOME_SETTINGS)));
+                  root.addView(homeHint);
+
+                  TextView edit = text(13, 0x99FFFFFF);
+                  edit.setText("Edit apps");
+                  edit.setPadding(0, dp(8), 0, dp(8));
+                  edit.setOnClickListener(v -> choose());
+                  root.addView(edit);
+                  setContentView(root);
+
+                  if (Build.VERSION.SDK_INT >= 29 && !stepsAllowed())
+                      requestPermissions(new String[] {STEP_PERMISSION}, 1);
+                  if (!prefs.contains("apps")) choose();
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  IntentFilter f = new IntentFilter(Intent.ACTION_TIME_TICK);
+                  f.addAction(Intent.ACTION_TIME_CHANGED);
+                  f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+                  registerReceiver(clock, f);
+                  listen();
+                  ResolveInfo home = getPackageManager().resolveActivity(
+                      new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                      PackageManager.MATCH_DEFAULT_ONLY);
+                  boolean isHome = home != null && getPackageName().equals(home.activityInfo.packageName);
+                  homeHint.setVisibility(isHome ? android.view.View.GONE : android.view.View.VISIBLE);
+                  drawApps();
+                  show();
+              }
+
+              @Override protected void onPause() {
+                  super.onPause();
+                  unregisterReceiver(clock);
+                  getSystemService(SensorManager.class).unregisterListener(this);
+              }
+
+              @Override protected void onNewIntent(Intent i) {
+                  super.onNewIntent(i);
+                  page = 0;
+              }
+
+              // A home screen has nowhere to go back to
+              @Override public void onBackPressed() {}
+
+              @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+                  listen();
+                  show();
+              }
+
+              private boolean stepsAllowed() {
+                  return Build.VERSION.SDK_INT < 29
+                      || checkSelfPermission(STEP_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+              }
+
+              private void listen() {
+                  SensorManager m = getSystemService(SensorManager.class);
+                  Sensor s = m.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
+                  m.unregisterListener(this);
+                  if (s != null && stepsAllowed()) m.registerListener(this, s, SensorManager.SENSOR_DELAY_UI);
+              }
+
+              // The phone counts steps since its last restart, so keep our own daily total
+              @Override public void onSensorChanged(SensorEvent e) {
+                  long total = (long) e.values[0], now = System.currentTimeMillis();
+                  long last = prefs.getLong("last", -1);
+                  long added = last < 0 ? 0 : total >= last ? total - last : total;
+                  long today = prefs.getLong("steps", 0);
+                  if (today().equals(prefs.getString("day", ""))) today += added;
+                  else today = now - prefs.getLong("seen", 0) < 43200000L ? added : 0;
+                  prefs.edit().putLong("last", total).putLong("steps", today)
+                      .putLong("seen", now).putString("day", today()).apply();
+                  show();
+              }
+
+              @Override public void onAccuracyChanged(Sensor s, int accuracy) {}
+
+              private String today() {
+                  return new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+              }
+
+              private void show() {
+                  if (page == 0) {
+                      Date now = new Date();
+                      big.setText(android.text.format.DateFormat.getTimeFormat(this).format(now));
+                      small.setText(new SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(now));
+                  } else if (page == 1) {
+                      boolean has = getSystemService(SensorManager.class)
+                          .getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null;
+                      long steps = today().equals(prefs.getString("day", "")) ? prefs.getLong("steps", 0) : 0;
+                      big.setText(has && stepsAllowed() ? String.valueOf(steps) : "--");
+                      small.setText(!has ? "No step sensor" : stepsAllowed() ? "steps today" : "Tap to allow steps");
+                  } else {
+                      ActivityManager.MemoryInfo m = memory();
+                      big.setText(String.format("%.1f GB", m.availMem / 1073741824.0));
+                      small.setText(String.format("RAM free of %.1f GB", m.totalMem / 1073741824.0)
+                          + (Build.VERSION.SDK_INT < 34 ? "  ·  tap to clear" : ""));
+                  }
+                  dots.setText(page == 0 ? "●  ○  ○" : page == 1 ? "○  ●  ○" : "○  ○  ●");
+              }
+
+              private ActivityManager.MemoryInfo memory() {
+                  ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
+                  getSystemService(ActivityManager.class).getMemoryInfo(m);
+                  return m;
+              }
+
+              private void tapCard() {
+                  if (page == 1 && !stepsAllowed()) {
+                      if (shouldShowRequestPermissionRationale(STEP_PERMISSION))
+                          requestPermissions(new String[] {STEP_PERMISSION}, 1);
+                      else startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                          Uri.parse("package:" + getPackageName())));
+                  } else if (page == 2 && Build.VERSION.SDK_INT < 34) {
+                      // Android 14 and newer no longer lets one app close others
+                      ActivityManager am = getSystemService(ActivityManager.class);
+                      for (String[] app : installed())
+                          if (!app[1].equals(getPackageName())) am.killBackgroundProcesses(app[1]);
+                      Toast.makeText(this, "Cleared", Toast.LENGTH_SHORT).show();
+                      big.postDelayed(this::show, 800);
+                  }
+              }
+
+              // Every launchable app as {name, package}, sorted by name
+              private List<String[]> installed() {
+                  PackageManager pm = getPackageManager();
+                  Map<String, String> found = new HashMap<>();
+                  for (ResolveInfo r : pm.queryIntentActivities(
+                          new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0))
+                      found.put(r.activityInfo.packageName, r.loadLabel(pm).toString());
+                  found.remove(getPackageName());
+                  List<String[]> list = new ArrayList<>();
+                  for (Map.Entry<String, String> a : found.entrySet())
+                      list.add(new String[] {a.getValue(), a.getKey()});
+                  list.sort((x, y) -> x[0].compareToIgnoreCase(y[0]));
+                  return list;
+              }
+
+              private void choose() {
+                  if (picker != null && picker.isShowing()) return;
+                  List<String[]> all = installed();
+                  Set<String> chosen = new HashSet<>(prefs.getStringSet("apps", new HashSet<>()));
+                  String[] names = new String[all.size()];
+                  boolean[] ticked = new boolean[all.size()];
+                  for (int i = 0; i < names.length; i++) {
+                      names[i] = all.get(i)[0];
+                      ticked[i] = chosen.contains(all.get(i)[1]);
+                  }
+                  picker = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                      .setTitle("Choose your apps")
+                      .setMultiChoiceItems(names, ticked, (d, i, on) -> {
+                          if (on) chosen.add(all.get(i)[1]);
+                          else chosen.remove(all.get(i)[1]);
+                      })
+                      .setNegativeButton("Cancel", null)
+                      .setPositiveButton("Done", (d, w) -> {
+                          prefs.edit().putStringSet("apps", chosen).apply();
+                          drawApps();
+                      }).show();
+              }
+
+              private void drawApps() {
+                  apps.removeAllViews();
+                  Set<String> chosen = prefs.getStringSet("apps", new HashSet<>());
+                  for (String[] app : installed()) {
+                      if (!chosen.contains(app[1])) continue;
+                      TextView row = text(19, Color.WHITE);
+                      row.setText(app[0]);
+                      row.setGravity(Gravity.CENTER_VERTICAL);
+                      try {
+                          Drawable icon = getPackageManager().getApplicationIcon(app[1]);
+                          icon.setBounds(0, 0, dp(40), dp(40));
+                          row.setCompoundDrawables(icon, null, null, null);
+                          row.setCompoundDrawablePadding(dp(18));
+                      } catch (PackageManager.NameNotFoundException ignored) {}
+                      row.setPadding(dp(8), dp(12), dp(8), dp(12));
+                      row.setOnClickListener(v -> {
+                          Intent open = getPackageManager().getLaunchIntentForPackage(app[1]);
+                          if (open != null) startActivity(open);
+                      });
+                      apps.addView(row);
+                  }
+              }
+
+              private LinearLayout column() {
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  return l;
+              }
+
+              private TextView text(int size, int color) {
+                  TextView t = new TextView(this);
+                  t.setTextSize(size);
+                  t.setTextColor(color);
+                  t.setGravity(Gravity.CENTER);
+                  t.setShadowLayer(6, 0, 1, 0x99000000);
+                  return t;
+              }
+
+              private GradientDrawable round(int color, int radius) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(dp(radius));
+                  return g;
+              }
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+          }
+          END
+
+      - name: Build
+        run: gradle :app:assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hush-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
