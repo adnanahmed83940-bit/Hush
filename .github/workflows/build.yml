@@ -34,8 +34,8 @@ jobs:
                   applicationId 'com.me.hush'
                   minSdk 26
                   targetSdk 34
-                  versionCode 6
-                  versionName '6.0'
+                  versionCode 7
+                  versionName '7.0'
               }
           }
           END
@@ -117,7 +117,7 @@ jobs:
               private float downX, downY;
               private android.app.Dialog picker;
               private TextView edit;
-              private static final int BIND = 2, CONFIGURE = 3;
+              private static final int PICK = 2, CONFIGURE = 3;
               private AppWidgetHost host;
               private AppWidgetManager widgets;
               private FrameLayout card;
@@ -337,75 +337,20 @@ jobs:
                   bar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
               }
 
-              // Widgets grouped by app, with previews, scrolling up and down
+              // Android's own widget picker
               private void chooseWidget() {
-                  PackageManager pm = getPackageManager();
-                  TreeMap<String, List<AppWidgetProviderInfo>> groups = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-                  for (AppWidgetProviderInfo info : widgets.getInstalledProviders())
-                      groups.computeIfAbsent(widgetName(pm, info), k -> new ArrayList<>()).add(info);
-                  List<String> names = new ArrayList<>(groups.keySet());
-
-                  BaseExpandableListAdapter adapter = new BaseExpandableListAdapter() {
-                      @Override public int getGroupCount() { return names.size(); }
-                      @Override public int getChildrenCount(int g) { return groups.get(names.get(g)).size(); }
-                      @Override public Object getGroup(int g) { return names.get(g); }
-                      @Override public Object getChild(int g, int c) { return groups.get(names.get(g)).get(c); }
-                      @Override public long getGroupId(int g) { return g; }
-                      @Override public long getChildId(int g, int c) { return c; }
-                      @Override public boolean hasStableIds() { return false; }
-                      @Override public boolean isChildSelectable(int g, int c) { return true; }
-                      @Override public android.view.View getGroupView(int g, boolean open, android.view.View old, android.view.ViewGroup parent) {
-                          String app = groups.get(names.get(g)).get(0).provider.getPackageName();
-                          TextView row = appLabel(new String[] {names.get(g) + "  (" + getChildrenCount(g) + ")", app});
-                          row.setGravity(Gravity.CENTER_VERTICAL);
-                          row.setPadding(dp(8), dp(16), dp(8), dp(16));
-                          return row;
-                      }
-                      @Override public android.view.View getChildView(int g, int c, boolean last, android.view.View old, android.view.ViewGroup parent) {
-                          AppWidgetProviderInfo info = groups.get(names.get(g)).get(c);
-                          LinearLayout item = column();
-                          item.setPadding(dp(16), dp(12), dp(16), dp(12));
-                          Drawable preview = info.loadPreviewImage(MainActivity.this, 0);
-                          if (preview == null) preview = info.loadIcon(MainActivity.this, 0);
-                          ImageView image = new ImageView(MainActivity.this);
-                          image.setImageDrawable(preview);
-                          item.addView(image, new LinearLayout.LayoutParams(-1, dp(130)));
-                          TextView label = text(14, Color.WHITE);
-                          label.setText(info.loadLabel(getPackageManager()));
-                          item.addView(label);
-                          return item;
-                      }
-                  };
-
-                  ExpandableListView list = new ExpandableListView(this);
-                  list.setBackgroundColor(0xFF14161F);
-                  list.setPadding(dp(16), dp(36), dp(16), dp(16));
-                  list.setAdapter(adapter);
-                  list.setOnChildClickListener((parent, v, g, c, id) -> {
-                      picker.dismiss();
-                      addWidget(groups.get(names.get(g)).get(c));
-                      return true;
-                  });
-                  picker = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
-                  picker.setContentView(list);
-                  picker.show();
-              }
-
-              private void addWidget(AppWidgetProviderInfo info) {
                   int id = host.allocateAppWidgetId();
                   prefs.edit().putInt("pending", id).apply();
-                  if (widgets.bindAppWidgetIdIfAllowed(id, info.getProfile(), info.provider, null)) configure();
-                  else startActivityForResult(new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
-                      .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                      .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider), BIND);
-              }
-
-              private String widgetName(PackageManager pm, AppWidgetProviderInfo info) {
-                  String app = info.provider.getPackageName();
                   try {
-                      app = pm.getApplicationLabel(pm.getApplicationInfo(app, 0)).toString();
-                  } catch (PackageManager.NameNotFoundException ignored) {}
-                  return app;
+                      startActivityForResult(new Intent(AppWidgetManager.ACTION_APPWIDGET_PICK)
+                          .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                          // Empty lists stop a crash in the picker on some phones
+                          .putParcelableArrayListExtra(AppWidgetManager.EXTRA_CUSTOM_INFO, new ArrayList<android.os.Parcelable>())
+                          .putParcelableArrayListExtra(AppWidgetManager.EXTRA_CUSTOM_EXTRAS, new ArrayList<android.os.Parcelable>()), PICK);
+                  } catch (ActivityNotFoundException e) {
+                      finishAdding(false);
+                      Toast.makeText(this, "This phone has no widget picker", Toast.LENGTH_LONG).show();
+                  }
               }
 
               // Some widgets have their own setup screen
@@ -436,8 +381,8 @@ jobs:
               }
 
               @Override protected void onActivityResult(int request, int result, Intent data) {
-                  if (request == BIND && result == RESULT_OK) configure();
-                  else if (request == BIND || request == CONFIGURE) finishAdding(result == RESULT_OK);
+                  if (request == PICK && result == RESULT_OK) configure();
+                  else if (request == PICK || request == CONFIGURE) finishAdding(result == RESULT_OK);
               }
 
               // Every launchable app as {name, package}, sorted by name
