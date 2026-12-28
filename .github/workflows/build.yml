@@ -34,8 +34,8 @@ jobs:
                   applicationId 'com.me.hush'
                   minSdk 26
                   targetSdk 34
-                  versionCode 8
-                  versionName '8.0'
+                  versionCode 9
+                  versionName '9.0'
               }
           }
           END
@@ -56,14 +56,12 @@ jobs:
           }
           icon m_wall "M4,4h16v16h-16z M5,17l5,-5l4,4l2,-2l4,4 M8.5,8.5h0.1"
           icon m_theme "M6,3h12v10h-4v6a2,2 0,0 1,-4 0v-6h-4z M6,9h12"
-          icon m_widget "M4,4h6v6h-6z M4,14h6v6h-6z M14,14h6v6h-6z M17,3l4,4l-4,4l-4,-4z"
           icon m_set "M12,9a3,3 0,1 0,0.1 0z M12,3v3 M12,18v3 M3,12h3 M18,12h3 M5.6,5.6l2.1,2.1 M16.3,16.3l2.1,2.1 M5.6,18.4l2.1,-2.1 M16.3,7.7l2.1,-2.1"
 
           cat > app/src/main/AndroidManifest.xml <<'END'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <queries>
               <package android:name="com.samsung.android.themestore"/>
-              <intent><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent>
               <intent>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -97,7 +95,6 @@ jobs:
           import android.graphics.Color;
           import android.graphics.drawable.Drawable;
           import android.graphics.drawable.GradientDrawable;
-          import android.appwidget.*;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
@@ -112,15 +109,9 @@ jobs:
           public class MainActivity extends Activity {
               private SharedPreferences prefs;
               private LinearLayout apps;
-              private TextView big, small, dots, homeHint;
-              private int page = 0;
-              private float downX, downY;
+              private TextView big, small, homeHint;
               private android.app.Dialog picker;
               private TextView edit;
-              private static final int PICK = 2, CONFIGURE = 3;
-              private AppWidgetHost host;
-              private AppWidgetManager widgets;
-              private FrameLayout card;
               private boolean editing = false;
 
               private final BroadcastReceiver clock = new BroadcastReceiver() {
@@ -136,34 +127,11 @@ jobs:
                   LinearLayout root = column();
                       root.setPadding(dp(24), dp(40), dp(24), dp(16));
 
-                  // Top area: swipe between the clock and your Android widgets
-                  widgets = AppWidgetManager.getInstance(this);
-                  host = new AppWidgetHost(this, 1);
-                  card = new FrameLayout(this) {
-                      @Override public boolean onInterceptTouchEvent(MotionEvent e) {
-                          if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                              downX = e.getX();
-                              downY = e.getY();
-                          }
-                          float x = Math.abs(e.getX() - downX);
-                          return e.getAction() == MotionEvent.ACTION_MOVE && x > dp(24) && x > Math.abs(e.getY() - downY);
-                      }
-                      @Override public boolean onTouchEvent(MotionEvent e) {
-                          if (e.getAction() == MotionEvent.ACTION_UP) {
-                              float moved = e.getX() - downX;
-                              int pages = ids().size() + 2;
-                              if (Math.abs(moved) > dp(40)) {
-                                  page = (page + (moved < 0 ? 1 : pages - 1)) % pages;
-                                  show();
-                                  drawApps();
-                              } else if (page == pages - 1) chooseWidget();
-                          }
-                          return true;
-                      }
-                  };
-                  root.addView(card, new LinearLayout.LayoutParams(-1, dp(200)));
-                  dots = text(12, 0xAAFFFFFF);
-                  root.addView(dots);
+                  big = text(56, Color.WHITE);
+                  big.setTypeface(android.graphics.Typeface.create("sans-serif-light", 0));
+                  small = text(16, 0xEEFFFFFF);
+                  root.addView(big);
+                  root.addView(small);
 
                   ScrollView scroll = new ScrollView(this);
                   scroll.setVerticalScrollBarEnabled(false);
@@ -217,7 +185,6 @@ jobs:
 
               @Override protected void onNewIntent(Intent i) {
                   super.onNewIntent(i);
-                  page = 0;
                   editing = false;
                   if (picker != null) picker.dismiss();
               }
@@ -225,78 +192,10 @@ jobs:
               // A home screen has nowhere to go back to
               @Override public void onBackPressed() {}
 
-              @Override protected void onStart() {
-                  super.onStart();
-                  host.startListening();
-              }
-
-              @Override protected void onStop() {
-                  super.onStop();
-                  host.stopListening();
-              }
-
-              private List<Integer> ids() {
-                  List<Integer> list = new ArrayList<>();
-                  for (String id : prefs.getString("widgets", "").split(","))
-                      if (!id.isEmpty()) list.add(Integer.parseInt(id));
-                  return list;
-              }
-
-              private void save(List<Integer> list) {
-                  StringBuilder saved = new StringBuilder();
-                  for (int id : list) saved.append(id).append(',');
-                  prefs.edit().putString("widgets", saved.toString()).apply();
-              }
-
-              // Draws the current page: clock, then each widget, then "add"
               private void show() {
-                  List<Integer> list = ids();
-                  if (page > list.size() + 1) page = 0;
-                  // Only rebuild when the page changes; widgets update themselves
-                  String key = page + ":" + list;
-                  if (page == 0 || !key.equals(card.getTag())) {
-                      card.setTag(key);
-                      card.removeAllViews();
-                      int height = dp(200);
-                      if (page == 0) {
-                          LinearLayout time = column();
-                          time.setGravity(Gravity.CENTER);
-                          Date now = new Date();
-                          big = text(56, Color.WHITE);
-                          big.setTypeface(android.graphics.Typeface.create("sans-serif-light", 0));
-                          big.setText(android.text.format.DateFormat.getTimeFormat(this).format(now));
-                          small = text(16, 0xEEFFFFFF);
-                          small.setText(new SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(now));
-                          time.addView(big);
-                          time.addView(small);
-                          card.addView(time, new FrameLayout.LayoutParams(-1, -1));
-                      } else if (page <= list.size()) {
-                          int id = list.get(page - 1);
-                          AppWidgetProviderInfo info = widgets.getAppWidgetInfo(id);
-                          if (info == null) {
-                              TextView gone = text(15, Color.WHITE);
-                              gone.setText("Widget unavailable. Tap Edit to remove it.");
-                              card.addView(gone, new FrameLayout.LayoutParams(-1, -1));
-                          } else {
-                              height = Math.max(height, Math.min(info.minHeight, dp(320)));
-                              AppWidgetHostView view = host.createView(this, id, info);
-                              float d = getResources().getDisplayMetrics().density;
-                              int w = (int) ((getResources().getDisplayMetrics().widthPixels - dp(48)) / d);
-                              int h = (int) (height / d);
-                              view.updateAppWidgetSize(null, w, h, w, h);
-                              card.addView(view, new FrameLayout.LayoutParams(-1, -1));
-                          }
-                      } else {
-                          TextView add = pill("+  Add widget");
-                          add.setClickable(false);
-                          card.addView(add, new FrameLayout.LayoutParams(dp(180), dp(48), Gravity.CENTER));
-                      }
-                      card.getLayoutParams().height = height;
-                      card.requestLayout();
-                  }
-                  StringBuilder marks = new StringBuilder();
-                  for (int i = 0; i < list.size() + 2; i++) marks.append(i == page ? "\u25CF  " : "\u25CB  ");
-                  dots.setText(marks.toString().trim());
+                  Date now = new Date();
+                  big.setText(android.text.format.DateFormat.getTimeFormat(this).format(now));
+                  small.setText(new SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(now));
               }
 
               // Long press on empty space: the same four options as your phone's home screen
@@ -315,7 +214,6 @@ jobs:
                       if (themes != null) startActivity(themes);
                       else Toast.makeText(this, "Themes app not available", Toast.LENGTH_SHORT).show();
                   });
-                  menuItem(bar, R.drawable.m_widget, "Widgets", this::chooseWidget);
                   menuItem(bar, R.drawable.m_set, "Settings", () -> {
                       editing = true;
                       drawApps();
@@ -335,59 +233,6 @@ jobs:
                       action.run();
                   });
                   bar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
-              }
-
-              // Android's own widget picker
-              private void chooseWidget() {
-                  int id = host.allocateAppWidgetId();
-                  prefs.edit().putInt("pending", id).apply();
-                  try {
-                      startActivityForResult(new Intent(AppWidgetManager.ACTION_APPWIDGET_PICK)
-                          .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                          // Empty lists stop a crash in the picker on some phones
-                          .putParcelableArrayListExtra(AppWidgetManager.EXTRA_CUSTOM_INFO, new ArrayList<android.os.Parcelable>())
-                          .putParcelableArrayListExtra(AppWidgetManager.EXTRA_CUSTOM_EXTRAS, new ArrayList<android.os.Parcelable>()), PICK);
-                  } catch (ActivityNotFoundException e) {
-                      finishAdding(false);
-                      Toast.makeText(this, "This phone has no widget picker", Toast.LENGTH_LONG).show();
-                  }
-              }
-
-              // Some widgets have their own setup screen
-              private void configure() {
-                  int id = prefs.getInt("pending", -1);
-                  AppWidgetProviderInfo info = widgets.getAppWidgetInfo(id);
-                  if (info == null) {
-                      finishAdding(false);
-                      Toast.makeText(this, "Android did not allow that widget", Toast.LENGTH_LONG).show();
-                      return;
-                  }
-                  if (info.configure != null) {
-                      try {
-                          host.startAppWidgetConfigureActivityForResult(this, id, 0, CONFIGURE, null);
-                          return;
-                      } catch (Exception ignored) {}
-                  }
-                  finishAdding(true);
-              }
-
-              private void finishAdding(boolean ok) {
-                  int id = prefs.getInt("pending", -1);
-                  if (id < 0) return;
-                  prefs.edit().remove("pending").apply();
-                  if (ok) {
-                      List<Integer> list = ids();
-                      list.add(id);
-                      save(list);
-                      page = list.size();
-                  } else host.deleteAppWidgetId(id);
-                  show();
-                  drawApps();
-              }
-
-              @Override protected void onActivityResult(int request, int result, Intent data) {
-                  if (request == PICK && result == RESULT_OK) configure();
-                  else if (request == PICK || request == CONFIGURE) finishAdding(result == RESULT_OK);
               }
 
               // Every launchable app as {name, package}, sorted by name
@@ -517,14 +362,6 @@ jobs:
                       });
                       apps.addView(row);
                   }
-                  if (editing && page > 0 && page <= ids().size()) addAction("Remove this widget", () -> {
-                      List<Integer> list = ids();
-                      host.deleteAppWidgetId(list.remove(page - 1));
-                      save(list);
-                      page = 0;
-                      show();
-                      drawApps();
-                  });
                   if (editing || chosen.isEmpty()) {
                       addAction("Add apps", this::choose);
                       addAction("Change home app", () -> startActivity(new Intent(Settings.ACTION_HOME_SETTINGS)));
