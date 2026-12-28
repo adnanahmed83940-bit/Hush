@@ -34,8 +34,8 @@ jobs:
                   applicationId 'com.me.hush'
                   minSdk 26
                   targetSdk 34
-                  versionCode 5
-                  versionName '5.0'
+                  versionCode 6
+                  versionName '6.0'
               }
           }
           END
@@ -51,9 +51,18 @@ jobs:
           </vector>
           END
 
+          icon() {
+            echo "<vector xmlns:android=\"http://schemas.android.com/apk/res/android\" android:width=\"28dp\" android:height=\"28dp\" android:viewportWidth=\"24\" android:viewportHeight=\"24\"><path android:strokeColor=\"#FFFFFF\" android:strokeWidth=\"1.6\" android:strokeLineCap=\"round\" android:strokeLineJoin=\"round\" android:pathData=\"$2\"/></vector>" > app/src/main/res/drawable/$1.xml
+          }
+          icon m_wall "M4,4h16v16h-16z M5,17l5,-5l4,4l2,-2l4,4 M8.5,8.5h0.1"
+          icon m_theme "M6,3h12v10h-4v6a2,2 0,0 1,-4 0v-6h-4z M6,9h12"
+          icon m_widget "M4,4h6v6h-6z M4,14h6v6h-6z M14,14h6v6h-6z M17,3l4,4l-4,4l-4,-4z"
+          icon m_set "M12,9a3,3 0,1 0,0.1 0z M12,3v3 M12,18v3 M3,12h3 M18,12h3 M5.6,5.6l2.1,2.1 M16.3,16.3l2.1,2.1 M5.6,18.4l2.1,-2.1 M16.3,7.7l2.1,-2.1"
+
           cat > app/src/main/AndroidManifest.xml <<'END'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <queries>
+              <package android:name="com.samsung.android.themestore"/>
               <intent><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent>
               <intent>
                 <action android:name="android.intent.action.MAIN"/>
@@ -96,6 +105,7 @@ jobs:
           import android.view.Gravity;
           import android.view.MotionEvent;
           import android.widget.*;
+          import com.me.hush.R;
           import java.text.SimpleDateFormat;
           import java.util.*;
 
@@ -159,7 +169,12 @@ jobs:
                   scroll.setVerticalScrollBarEnabled(false);
                   apps = column();
                   apps.setPadding(0, dp(24), 0, dp(12));
+                  scroll.setFillViewport(true);
                   scroll.addView(apps);
+                  apps.setOnLongClickListener(v -> {
+                      homeMenu();
+                      return true;
+                  });
                   root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
                   homeHint = text(14, Color.WHITE);
@@ -284,23 +299,105 @@ jobs:
                   dots.setText(marks.toString().trim());
               }
 
+              // Long press on empty space: the same four options as your phone's home screen
+              private void homeMenu() {
+                  picker = new android.app.Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
+                  LinearLayout screen = column();
+                  screen.setGravity(Gravity.BOTTOM);
+                  screen.setOnClickListener(v -> picker.dismiss());
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setPadding(dp(8), dp(20), dp(8), dp(24));
+                  bar.setBackground(round(0xF214161F, 28));
+                  menuItem(bar, R.drawable.m_wall, "Wallpaper", () -> startActivity(
+                      Intent.createChooser(new Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")));
+                  menuItem(bar, R.drawable.m_theme, "Themes", () -> {
+                      Intent themes = getPackageManager().getLaunchIntentForPackage("com.samsung.android.themestore");
+                      if (themes != null) startActivity(themes);
+                      else Toast.makeText(this, "Themes app not available", Toast.LENGTH_SHORT).show();
+                  });
+                  menuItem(bar, R.drawable.m_widget, "Widgets", this::chooseWidget);
+                  menuItem(bar, R.drawable.m_set, "Settings", () -> {
+                      editing = true;
+                      drawApps();
+                  });
+                  screen.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+                  picker.setContentView(screen);
+                  picker.show();
+              }
+
+              private void menuItem(LinearLayout bar, int icon, String label, Runnable action) {
+                  TextView item = text(13, Color.WHITE);
+                  item.setText(label);
+                  item.setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0);
+                  item.setCompoundDrawablePadding(dp(10));
+                  item.setOnClickListener(v -> {
+                      picker.dismiss();
+                      action.run();
+                  });
+                  bar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+              }
+
+              // Widgets grouped by app, with previews, scrolling up and down
               private void chooseWidget() {
-                  List<AppWidgetProviderInfo> all = widgets.getInstalledProviders();
                   PackageManager pm = getPackageManager();
-                  all.sort((a, b) -> widgetName(pm, a).compareToIgnoreCase(widgetName(pm, b)));
-                  String[] names = new String[all.size()];
-                  for (int i = 0; i < names.length; i++) names[i] = widgetName(pm, all.get(i));
-                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                      .setTitle("Add widget")
-                      .setItems(names, (d, i) -> {
-                          AppWidgetProviderInfo info = all.get(i);
-                          int id = host.allocateAppWidgetId();
-                          prefs.edit().putInt("pending", id).apply();
-                          if (widgets.bindAppWidgetIdIfAllowed(id, info.getProfile(), info.provider, null)) configure();
-                          else startActivityForResult(new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
-                              .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                              .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider), BIND);
-                      }).show();
+                  TreeMap<String, List<AppWidgetProviderInfo>> groups = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+                  for (AppWidgetProviderInfo info : widgets.getInstalledProviders())
+                      groups.computeIfAbsent(widgetName(pm, info), k -> new ArrayList<>()).add(info);
+                  List<String> names = new ArrayList<>(groups.keySet());
+
+                  BaseExpandableListAdapter adapter = new BaseExpandableListAdapter() {
+                      @Override public int getGroupCount() { return names.size(); }
+                      @Override public int getChildrenCount(int g) { return groups.get(names.get(g)).size(); }
+                      @Override public Object getGroup(int g) { return names.get(g); }
+                      @Override public Object getChild(int g, int c) { return groups.get(names.get(g)).get(c); }
+                      @Override public long getGroupId(int g) { return g; }
+                      @Override public long getChildId(int g, int c) { return c; }
+                      @Override public boolean hasStableIds() { return false; }
+                      @Override public boolean isChildSelectable(int g, int c) { return true; }
+                      @Override public android.view.View getGroupView(int g, boolean open, android.view.View old, android.view.ViewGroup parent) {
+                          String app = groups.get(names.get(g)).get(0).provider.getPackageName();
+                          TextView row = appLabel(new String[] {names.get(g) + "  (" + getChildrenCount(g) + ")", app});
+                          row.setGravity(Gravity.CENTER_VERTICAL);
+                          row.setPadding(dp(8), dp(16), dp(8), dp(16));
+                          return row;
+                      }
+                      @Override public android.view.View getChildView(int g, int c, boolean last, android.view.View old, android.view.ViewGroup parent) {
+                          AppWidgetProviderInfo info = groups.get(names.get(g)).get(c);
+                          LinearLayout item = column();
+                          item.setPadding(dp(16), dp(12), dp(16), dp(12));
+                          Drawable preview = info.loadPreviewImage(MainActivity.this, 0);
+                          if (preview == null) preview = info.loadIcon(MainActivity.this, 0);
+                          ImageView image = new ImageView(MainActivity.this);
+                          image.setImageDrawable(preview);
+                          item.addView(image, new LinearLayout.LayoutParams(-1, dp(130)));
+                          TextView label = text(14, Color.WHITE);
+                          label.setText(info.loadLabel(getPackageManager()));
+                          item.addView(label);
+                          return item;
+                      }
+                  };
+
+                  ExpandableListView list = new ExpandableListView(this);
+                  list.setBackgroundColor(0xFF14161F);
+                  list.setPadding(dp(16), dp(36), dp(16), dp(16));
+                  list.setAdapter(adapter);
+                  list.setOnChildClickListener((parent, v, g, c, id) -> {
+                      picker.dismiss();
+                      addWidget(groups.get(names.get(g)).get(c));
+                      return true;
+                  });
+                  picker = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar);
+                  picker.setContentView(list);
+                  picker.show();
+              }
+
+              private void addWidget(AppWidgetProviderInfo info) {
+                  int id = host.allocateAppWidgetId();
+                  prefs.edit().putInt("pending", id).apply();
+                  if (widgets.bindAppWidgetIdIfAllowed(id, info.getProfile(), info.provider, null)) configure();
+                  else startActivityForResult(new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                      .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                      .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider), BIND);
               }
 
               private String widgetName(PackageManager pm, AppWidgetProviderInfo info) {
@@ -308,7 +405,7 @@ jobs:
                   try {
                       app = pm.getApplicationLabel(pm.getApplicationInfo(app, 0)).toString();
                   } catch (PackageManager.NameNotFoundException ignored) {}
-                  return app + ": " + info.loadLabel(pm);
+                  return app;
               }
 
               // Some widgets have their own setup screen
